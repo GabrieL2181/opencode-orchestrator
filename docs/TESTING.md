@@ -1,6 +1,6 @@
 # Testes
 
-Execute `npm run lint`, `npm run typecheck` e `npm test`. A matriz de CI cobre Linux, macOS e Windows. Os testes locais cobrem classificação, fallback, validação do DAG, concorrência, cancelamento e escalonamento.
+Execute `npm run lint`, `npm run typecheck` e `npm test`. A matriz de CI executa a suíte automatizada e o smoke com OpenCode em Linux, macOS e Windows. O PTY é exercitado no job Linux. Os testes locais cobrem classificação, fallback, validação do DAG, concorrência, cancelamento e escalonamento.
 
 Depois do build, execute `node scripts/smoke-opencode.mjs` com OpenCode 1.19.6 no PATH ou em ORCHESTRATOR_OPENCODE. O teste usa o binário real e um provedor HTTP local para observar o modelo enviado. Credenciais, disponibilidade e qualidade de provedores comerciais exigem validação separada.
 
