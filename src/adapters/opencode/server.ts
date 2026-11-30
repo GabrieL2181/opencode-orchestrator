@@ -258,7 +258,11 @@ const server: Plugin = async ({ client }, options) => {
           });
           const parentPermission = (
             (parent.data as Pick<Session, 'id' | 'permission'>).permission ?? []
-          ).filter((rule) => rule.action !== 'allow');
+          ).flatMap((rule) =>
+            rule.action === 'allow'
+              ? []
+              : [{ ...rule, action: 'deny' as const }],
+          );
           const completed = new Map<
             string,
             { result: string; attempts?: number; start?: number; end?: number }

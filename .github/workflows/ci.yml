@@ -20,7 +20,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: Integração com OpenCode 1.19.6
-        if: runner.os == 'Linux'
-        run: npm exec --yes --package=opencode-ai@1.19.6 -c 'node scripts/smoke-opencode.mjs'
+        run: npm exec --yes --package=opencode-ai@1.19.6 -c "node scripts/smoke-opencode.mjs"
         env:
-          ORCHESTRATOR_SMOKE_TUI: '1'
+          ORCHESTRATOR_SMOKE_TUI: ${{ runner.os == 'Linux' && '1' || '0' }}

@@ -23,6 +23,7 @@ export interface TaskState {
   start?: number;
   end?: number;
   reason?: string;
+  error?: string;
 }
 
 export class TaskCancelled extends Error {}
@@ -88,6 +89,10 @@ export async function schedule(
         }
       }
     } catch (error) {
+      state.error =
+        error instanceof Error && /^[a-zA-Z0-9_]{1,80}$/.test(error.name)
+          ? error.name
+          : 'ErroDeExecucao';
       final =
         options.signal.aborted || error instanceof TaskCancelled
           ? 'cancelled'

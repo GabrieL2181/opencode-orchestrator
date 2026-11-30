@@ -58,7 +58,7 @@ export function classify(prompt: string): Specialty {
   if (specialty) return specialty;
   if (
     content.length < 120 &&
-    /^(o que é|qual é|what is|resuma|summarize)\b/i.test(content)
+    /^(o que é|qual é|what is|resuma|summarize)(?:\s|[?!]|$)/i.test(content)
   )
     return 'Quick';
   return 'Developer';
@@ -95,13 +95,19 @@ export function choose(
   const contextCapable = toolCapable.filter(
     (model) => model.context === undefined || model.context >= estimate,
   );
-  const eligible = contextCapable.length ? contextCapable : toolCapable;
-  const ordered =
-    mode === 'economy'
-      ? [...eligible].sort(
-          (a, b) => (a.inputCost ?? Infinity) - (b.inputCost ?? Infinity),
-        )
-      : eligible;
+  const authorized = (model: AvailableModel) =>
+    allowedProviders.includes(model.provider);
+  const eligible = contextCapable.some(authorized)
+    ? contextCapable.filter(authorized)
+    : toolCapable.filter(authorized);
+  const providers = [...new Set(['openai', ...allowedProviders])];
+  const ordered = [...eligible].sort(
+    (a, b) =>
+      providers.indexOf(a.provider) - providers.indexOf(b.provider) ||
+      (mode === 'economy'
+        ? (a.inputCost ?? Infinity) - (b.inputCost ?? Infinity)
+        : 0),
+  );
   return route(ordered, {
     preferred: [
       ...new Set([

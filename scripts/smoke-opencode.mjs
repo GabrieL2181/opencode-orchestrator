@@ -1,8 +1,9 @@
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
@@ -138,7 +139,17 @@ try {
       ),
     },
   ];
-  const executable = process.env.ORCHESTRATOR_OPENCODE ?? 'opencode';
+  const npmWindowsBinary =
+    process.platform === 'win32'
+      ? (process.env.PATH ?? '')
+          .split(delimiter)
+          .map((directory) =>
+            join(dirname(directory), 'opencode-ai', 'bin', 'opencode.exe'),
+          )
+          .find(existsSync)
+      : undefined;
+  const executable =
+    process.env.ORCHESTRATOR_OPENCODE ?? npmWindowsBinary ?? 'opencode';
   const env = {
     ...process.env,
     XDG_CONFIG_HOME: join(root, 'config'),
@@ -268,6 +279,20 @@ try {
   );
   const gammaRequest = recovered.find((input) => user(input, 'worker-gamma'));
   assert.ok(gammaRequest && user(gammaRequest, 'fixture respondeu'));
+  const workerTools =
+    gammaRequest.tools?.map((entry) => entry.function?.name) ?? [];
+  assert.ok(workerTools.includes('read'), JSON.stringify(workerTools));
+  for (const name of [
+    'bash',
+    'edit',
+    'write',
+    'apply_patch',
+    'task',
+    'webfetch',
+    'orchestrator_dag',
+  ]) {
+    assert.ok(!workerTools.includes(name), JSON.stringify(workerTools));
+  }
   assert.ok(
     result.part.state.metadata.tasks.every(
       (entry) =>

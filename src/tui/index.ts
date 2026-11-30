@@ -12,7 +12,7 @@ import { labels } from './pt-BR.js';
 
 type Entry = Pick<
   TaskState,
-  'state' | 'attempts' | 'start' | 'end' | 'reason'
+  'state' | 'attempts' | 'start' | 'end' | 'reason' | 'error'
 > & {
   task: Pick<TaskState['task'], 'id' | 'title' | 'dependencies' | 'specialty'>;
   sessionID?: string;
@@ -261,6 +261,23 @@ Auto e Manual estão disponíveis para a sessão atual.`,
         if (current.paused) rows.push(text('Fila pausada', theme.warning));
         const tasks = current.tasks;
         const index = node() % Math.max(1, tasks.length);
+        const beginnings = tasks.flatMap((task) =>
+          task.start === undefined ? [] : [task.start],
+        );
+        const endings = tasks.flatMap((task) =>
+          task.end === undefined ? [] : [task.end],
+        );
+        if (beginnings.length && (current.active || endings.length)) {
+          const total = Math.max(
+            0,
+            Math.floor(
+              ((current.active ? now() : Math.max(...endings)) -
+                Math.min(...beginnings)) /
+                1000,
+            ),
+          );
+          rows.push(text(`Tempo total ${total} s`, theme.textMuted));
+        }
         rows.push(
           text(
             `${tasks.filter((entry) => entry.state === 'completed').length}/${tasks.length} concluídas · ${tasks.filter((entry) => entry.state === 'running').length} ativas`,

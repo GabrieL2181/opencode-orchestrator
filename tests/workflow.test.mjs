@@ -143,3 +143,32 @@ test('controle privado aceita pausa e retomada de um workflow ativo', async () =
     await rm(folder, { force: true, recursive: true });
   }
 });
+
+test('prioriza provedores autorizados e preserva o fallback de contexto', () => {
+  const models = [
+    { provider: 'opencode', id: 'outro', variants: [], context: 32000 },
+    {
+      provider: 'openai',
+      id: 'local',
+      variants: ['medium'],
+      context: 4000,
+      tools: true,
+    },
+  ];
+  assert.equal(
+    choose(models, 'Developer', 'auto', ['openai', 'opencode']).provider,
+    'openai',
+  );
+  assert.equal(
+    choose(
+      models,
+      'Developer',
+      'auto',
+      ['openai'],
+      false,
+      {},
+      { prompt: 'x'.repeat(20_000), tools: true },
+    ).provider,
+    'openai',
+  );
+});
