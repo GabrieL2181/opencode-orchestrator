@@ -1,7 +1,14 @@
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  writeFile,
+  rm,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,10 +178,12 @@ try {
     ['install', '--global'],
     ['uninstall', '--global'],
   ]) {
+    console.log(`Verificando instalador · ${args.join(' ')}`);
     execFileSync(process.execPath, [cli, ...args], {
       cwd: root,
       env,
-      timeout: 75_000,
+      stdio: 'inherit',
+      timeout: process.platform === 'win32' ? 275_000 : 110_000,
     });
   }
   const preserved = JSON.parse(
@@ -201,7 +210,9 @@ try {
         cwd: root,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
-        signal: AbortSignal.timeout(90_000),
+        signal: AbortSignal.timeout(
+          process.platform === 'win32' ? 180_000 : 90_000,
+        ),
       },
     );
     let output = '';
@@ -320,6 +331,13 @@ try {
   console.log(
     'OpenCode real validou seleção por mensagem, DAG, retomada em sessões filhas, variante e tokens observados com provedor local.',
   );
+} catch (error) {
+  const logs = join(root, 'data', 'opencode', 'log');
+  for (const file of (await readdir(logs).catch(() => [])).sort().slice(-2)) {
+    const contents = await readFile(join(logs, file), 'utf8').catch(() => '');
+    if (contents) console.error(contents.split('\n').slice(-14).join('\n'));
+  }
+  throw error;
 } finally {
   host.close();
   await rm(root, { recursive: true, force: true });

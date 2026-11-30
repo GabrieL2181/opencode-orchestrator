@@ -50,9 +50,9 @@ Validar DAG sem ciclos, dependências ausentes ou IDs duplicados. Executar apena
 
 ## Painel TUI
 
-A API documentada do OpenCode oferece slots, comandos, eventos e acesso a dados de sessão. Priorizar slot sidebar.content e, se necessário, uma rota própria. Confirmar compatibilidade com a versão local e com a largura do terminal.
+O OpenCode 1.19.6 oferece o slot sidebar_content, comandos e projeção de partes de mensagem. A integração registra o painel nesse slot e usa um diálogo com rolagem quando o usuário abre o DAG pela paleta. O contrato 2.x usa sidebar.content e requer outra integração.
 
-Exibir lista/gráfico de tarefas, arestas, dependências, estado, modelos, variantes, agentes, duração e consumo observado. Estados: pendente, pronto, executando, concluído, falhou, bloqueado e cancelado. Layout adaptável, português, sem dados simulados na operação real. O gráfico do painel é uma meta, não uma capacidade já entregue.
+Exibir lista/gráfico de tarefas, arestas, dependências, estado, modelos, variantes, agentes, duração e consumo observado. O painel usa os metadados da ferramenta e as mensagens registradas pelo OpenCode. Apresenta nós, arestas por identificador, detalhes, andamento e estados em português. Consulte TUI.md para comandos e TESTING.md para a cobertura da interface.
 
 ## Marcos e aceite
 

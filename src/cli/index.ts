@@ -22,12 +22,18 @@ const env = process.env;
 const executable = env.ORCHESTRATOR_OPENCODE ?? 'opencode';
 
 function invoke(args: string[]) {
-  // The Windows npm distribution also ships opencode.exe.
-  return execFileSync(executable, args, {
-    encoding: 'utf8',
-    timeout: 45_000,
-    windowsHide: true,
-  }).trim();
+  try {
+    return execFileSync(executable, args, {
+      encoding: 'utf8',
+      timeout: process.platform === 'win32' ? 120_000 : 45_000,
+      windowsHide: true,
+    }).trim();
+  } catch (error) {
+    const details = error instanceof Error ? error.message : 'erro do processo';
+    throw new Error(`Falha em opencode ${args.join(' ')}. ${details}`, {
+      cause: error,
+    });
+  }
 }
 function version() {
   const found = invoke(['--version']);
