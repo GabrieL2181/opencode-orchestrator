@@ -1,0 +1,46 @@
+{
+  "name": "opencode-orchestrator",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "lint": "eslint src",
+    "format": "prettier --write src tests"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.10.0",
+    "eslint": "10.16.0",
+    "prettier": "3.10.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "8.74.0"
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "1.19.6",
+    "@opencode-ai/sdk": "1.19.6",
+    "@opentui/solid": "0.4.5",
+    "jsonc-parser": "3.3.1",
+    "solid-js": "1.9.12"
+  },
+  "bin": {
+    "orchestrator": "dist/cli/index.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "description": "Extensão de roteamento e orquestração para OpenCode 1.19.6",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GabrieL2181/opencode-orchestrator.git"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ]
+}
