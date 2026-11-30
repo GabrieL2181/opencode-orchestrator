@@ -64,3 +64,16 @@ Exibir lista/gráfico de tarefas, arestas, dependências, estado, modelos, varia
 6. Instalação: configuração global ou por projeto, backup, desinstalação e validação em Windows e Linux/Codespaces.
 
 Antes de considerar o MVP pronto, executar uma integração real com os modelos autorizados pelo usuário; nenhum teste simulado substitui essa validação. Preservar as autenticações do OpenCode e não enviar dados para novos serviços sem autorização.
+
+## Progresso da implementação
+
+A branch `feat/core-foundation` implementa validação de DAG e seleção determinística
+sobre um catálogo fornecido pelo chamador, com restrição inicial ao provedor OpenAI.
+O catálogo ainda não é descoberto por integração com OpenCode. Variantes inexistentes
+são omitidas; velocidade permanece parte do identificador do modelo. Quatro testes
+unitários, build e TypeScript strict passaram em Node 24/Linux.
+
+Ainda pendentes: análise aprofundada e licenças das referências, adaptador real,
+classificador, execução de DAG, agentes, telemetria, persistência, TUI, instalador,
+ESLint/Prettier, CI e validação multiplataforma. Este núcleo não é um plugin instalável
+nem comprova acesso a provedores. Nenhum código das referências foi incorporado.

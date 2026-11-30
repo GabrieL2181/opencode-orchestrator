@@ -1,0 +1,1 @@
+{"name":"opencode-orchestrator","version":"0.1.0-alpha.0","private":true,"type":"module","scripts":{"build":"tsc","typecheck":"tsc --noEmit","test":"npm run build && node --test tests/*.test.mjs"},"devDependencies":{"typescript":"~5.9.3"}}
