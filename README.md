@@ -1,14 +1,7 @@
 # OpenCode Orchestrator
 
-Extensão em desenvolvimento. Ainda não utilizável como plugin do OpenCode.
+Extensão experimental para OpenCode 1.19.6. O agente Orchestrator escolhe modelo e variante por mensagem. Para análises independentes, usa sessões filhas e mostra o DAG no terminal.
 
-O núcleo inicial valida DAGs e seleciona modelos e variantes de um catálogo recebido,
-respeitando uma lista de provedores autorizados (somente OpenAI por padrão).
+Compile com `npm ci && npm run build`. No projeto de destino, execute `node /caminho/do/clone/dist/cli/index.js install`. Abra o OpenCode e selecione o agente **Orchestrator**. O modo inicial é Auto e autoriza somente OpenAI.
 
-```sh
-npm ci
-npm test
-npm run typecheck
-```
-
-Consulte [a fundação](docs/FOUNDATION.md) para requisitos, progresso e limitações.
+[Instalação](docs/INSTALLATION.md) · [Configuração](docs/CONFIGURATION.md) · [Arquitetura](docs/ARCHITECTURE.md) · [Validação](docs/TESTING.md) · [Pendências](docs/ROADMAP.md)

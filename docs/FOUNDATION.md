@@ -1,6 +1,6 @@
 # Fundação do OpenCode Orchestrator
 
-Status: proposta inicial de arquitetura, ainda sem implementação ou testes de integração.
+Status: fundação implementada. Consulte ARCHITECTURE.md, TESTING.md e ROADMAP.md para o estado da integração e os critérios pendentes.
 
 ## Objetivo
 
