@@ -24,6 +24,7 @@ export const profiles = {
 } as const;
 export type Specialty = keyof typeof profiles;
 export type Override = { preferred: string[]; reasoning: string[] };
+export const decisionKey = 'opencode-orchestrator.route';
 export const modes = [
   'auto',
   'economy',
@@ -52,9 +53,15 @@ const rules: [RegExp, Specialty][] = [
 ];
 
 export function classify(prompt: string): Specialty {
-  return (
-    rules.find(([pattern]) => pattern.test(prompt.trim()))?.[1] ?? 'Developer'
-  );
+  const content = prompt.trim();
+  const specialty = rules.find(([pattern]) => pattern.test(content))?.[1];
+  if (specialty) return specialty;
+  if (
+    content.length < 120 &&
+    /^(o que é|qual é|what is|resuma|summarize)\b/i.test(content)
+  )
+    return 'Quick';
+  return 'Developer';
 }
 
 export function choose(
@@ -64,6 +71,7 @@ export function choose(
   allowedProviders: readonly string[],
   upgraded = false,
   overrides: Partial<Record<Specialty, Override>> = {},
+  request?: { prompt: string; tools: boolean },
 ) {
   const override = overrides[specialty];
   const [profile, effort] = profiles[specialty];
@@ -78,7 +86,23 @@ export function choose(
           : profile;
   const reasoning = upgraded || mode === 'maximum' ? 'xhigh' : effort;
   const order = ['minimal', 'low', 'medium', 'high', 'xhigh'];
-  return route(models, {
+  const toolCapable = request?.tools
+    ? models.filter((model) => model.tools !== false)
+    : models;
+  const estimate = request
+    ? Math.ceil(Buffer.byteLength(request.prompt) / 3) + 2_000
+    : 0;
+  const contextCapable = toolCapable.filter(
+    (model) => model.context === undefined || model.context >= estimate,
+  );
+  const eligible = contextCapable.length ? contextCapable : toolCapable;
+  const ordered =
+    mode === 'economy'
+      ? [...eligible].sort(
+          (a, b) => (a.inputCost ?? Infinity) - (b.inputCost ?? Infinity),
+        )
+      : eligible;
+  return route(ordered, {
     preferred: [
       ...new Set([
         ...(upgraded ? [preferred] : []),
@@ -89,7 +113,7 @@ export function choose(
         terra,
         luna,
         astra,
-        ...models.map((model) => `${model.provider}/${model.id}`),
+        ...ordered.map((model) => `${model.provider}/${model.id}`),
       ]),
     ],
     reasoning: override?.reasoning ?? [

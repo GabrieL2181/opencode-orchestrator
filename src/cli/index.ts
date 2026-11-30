@@ -1,15 +1,17 @@
 #!/usr/bin/env node
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   open,
   mkdir,
+  lstat,
   readFile,
   rename,
   unlink,
   writeFile,
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
 
@@ -37,6 +39,8 @@ function version() {
 }
 async function read(path: string) {
   try {
+    if (!(await lstat(path)).isFile())
+      throw new Error(`Arquivo de configuração inválido: ${basename(path)}`);
     return await readFile(path, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -102,44 +106,116 @@ async function writeAtomic(path: string, value: string) {
     await unlink(temporary).catch(() => undefined);
   }
 }
+type Snapshot = { hash: string; backup: string | null; originalHash?: string };
+const digest = (value: string) =>
+  createHash('sha256').update(value).digest('hex');
+const configPaths = [
+  'opencode.json',
+  'opencode.jsonc',
+  'tui.json',
+  'tui.jsonc',
+];
+const backupFor = (name: string) => `${name}.orchestrator.${randomUUID()}.bak`;
+
+function snapshots(contents: string | undefined): Record<string, Snapshot> {
+  if (!contents) return {};
+  const value: unknown = JSON.parse(contents);
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('server' in value) ||
+    value.server !== server ||
+    !('files' in value) ||
+    !value.files ||
+    typeof value.files !== 'object'
+  ) {
+    throw new Error('Registro de instalação não corresponde a este clone');
+  }
+  const result: Record<string, Snapshot> = {};
+  for (const [name, entry] of Object.entries(value.files)) {
+    if (
+      !configPaths.includes(name) ||
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof entry.hash !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(entry.hash) ||
+      !(
+        entry.backup === null ||
+        (typeof entry.backup === 'string' &&
+          basename(entry.backup) === entry.backup &&
+          entry.backup.startsWith(name + '.orchestrator.') &&
+          entry.backup.endsWith('.bak') &&
+          typeof entry.originalHash === 'string')
+      )
+    ) {
+      throw new Error('Registro de instalação inválido');
+    }
+    result[name] = entry;
+  }
+  return result;
+}
+
 async function change(directory: string, install: boolean, mode: string) {
   await mkdir(directory, { recursive: true });
   const lock = join(directory, '.orchestrator-install.lock');
+  const manifest = join(directory, '.orchestrator-install.json');
   const handle = await open(lock, 'wx', 0o600);
   const applied: { path: string; original: string | undefined }[] = [];
   try {
+    const tracked = snapshots(await read(manifest));
+    const paths = install
+      ? [await target(directory, 'opencode'), await target(directory, 'tui')]
+      : configPaths.map((file) => join(directory, file));
     const plans = await Promise.all(
-      (
-        [
-          [await target(directory, 'opencode'), server],
-          [await target(directory, 'tui'), tui],
-        ] as const
-      ).map(async ([path, spec]) => {
+      paths.map(async (path) => {
+        const name = basename(path);
         const original = await read(path);
+        const spec = name.startsWith('tui.') ? tui : server;
         const base = original ?? '{}\n';
-        return {
-          path,
-          original,
-          base,
-          next: update(base, spec, install, mode),
-        };
+        let next: string | undefined = update(base, spec, install, mode);
+        if (!install && original !== undefined) {
+          const state = tracked[name];
+          if (state && digest(original) === state.hash) {
+            if (state.backup === null) next = undefined;
+            else {
+              const backup = await read(join(directory, state.backup));
+              if (backup !== undefined && digest(backup) === state.originalHash)
+                next = backup;
+            }
+          }
+        }
+        return { path, name, original, base, next };
       }),
     );
     for (const plan of plans) {
-      const { path, original, base, next } = plan;
+      const { path, name, original, base, next } = plan;
       if (next === base) continue;
-      if (original !== undefined)
-        await writeFile(`${path}.orchestrator.${Date.now()}.bak`, original, {
+      const backup = original === undefined ? null : backupFor(name);
+      if (backup && original !== undefined) {
+        await writeFile(join(directory, backup), original, {
           flag: 'wx',
           mode: 0o600,
         });
-      await writeAtomic(path, next);
+      }
+      if (next === undefined) await unlink(path);
+      else await writeAtomic(path, next);
       applied.push(plan);
+      if (install && next !== undefined)
+        tracked[name] = {
+          hash: digest(next),
+          backup,
+          ...(original !== undefined && { originalHash: digest(original) }),
+        };
     }
     if (install) {
       const agents = invoke(['agent', 'list']);
-      if (!/^Orchestrator \(primary\)/m.test(agents))
+      if (!/^Orchestrator \(primary\)/m.test(agents)) {
         throw new Error('O OpenCode não registrou o agente Orchestrator');
+      }
+      if (applied.length)
+        await writeAtomic(manifest, JSON.stringify({ server, files: tracked }));
+    } else if (Object.keys(tracked).length) {
+      await unlink(manifest);
     }
   } catch (error) {
     for (const { path, original } of applied.reverse()) {
@@ -197,9 +273,7 @@ export async function main(args: string[]) {
       break;
     case 'status':
     case 'doctor':
-      console.log(
-        `OpenCode ${version()} · ${dirname(join(directory, 'opencode.json'))}`,
-      );
+      console.log(`OpenCode ${version()} · ${directory}`);
       console.log(
         invoke(['agent', 'list'])
           .split('\n')

@@ -7,6 +7,7 @@ export interface Task extends Node {
   specialty: string;
 }
 export type State =
+  | 'pending'
   | 'waiting'
   | 'ready'
   | 'running'
@@ -31,6 +32,10 @@ export async function schedule(
   options: {
     concurrency: number;
     paused?: () => Promise<boolean>;
+    completed?: ReadonlyMap<
+      string,
+      { result: string; attempts?: number; start?: number; end?: number }
+    >;
     signal: AbortSignal;
     execute: (
       task: Task,
@@ -41,13 +46,13 @@ export async function schedule(
     onChange: (state: Readonly<TaskState>) => void;
   },
 ) {
-  layers(tasks);
+  const order = layers(tasks).flat();
   if (!Number.isInteger(options.concurrency) || options.concurrency < 1)
     throw new Error('Concorrência inválida');
   const states = new Map(
     tasks.map((task) => [
       task.id,
-      { task, state: 'waiting', attempts: 0 } as TaskState,
+      { task, state: 'pending', attempts: 0 } as TaskState,
     ]),
   );
   const active = new Set<Promise<void>>();
@@ -92,12 +97,30 @@ export async function schedule(
       update(state, final);
     }
   };
-  const pending = new Set(states.values());
-  for (const state of pending) update(state, 'waiting');
+  const pending = new Set<TaskState>();
+  for (const id of order) {
+    const state = states.get(id)!;
+    const saved = options.completed?.get(id);
+    if (
+      saved &&
+      state.task.dependencies.every((dependency) => results.has(dependency))
+    ) {
+      const { result, ...stats } = saved;
+      Object.assign(state, stats);
+      results.set(id, result);
+      update(state, 'completed');
+    } else {
+      pending.add(state);
+      update(state, state.task.dependencies.length ? 'waiting' : 'pending');
+    }
+  }
   while (pending.size || active.size) {
     let changed = false;
     const paused =
-      !options.signal.aborted && pending.size > 0 && (await options.paused?.());
+      !options.signal.aborted &&
+      pending.size > 0 &&
+      options.paused !== undefined &&
+      (await options.paused());
     for (const state of pending) {
       const prerequisites = state.task.dependencies.map(
         (id) => states.get(id)!.state,

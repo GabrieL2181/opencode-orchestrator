@@ -2,6 +2,9 @@ export interface AvailableModel {
   readonly provider: string;
   readonly id: string;
   readonly variants: readonly string[];
+  readonly context?: number;
+  readonly tools?: boolean;
+  readonly inputCost?: number;
 }
 export interface RoutePolicy {
   readonly preferred: readonly string[];

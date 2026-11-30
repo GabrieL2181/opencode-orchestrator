@@ -110,7 +110,7 @@ test('pausa o despacho e retoma sem descartar a tarefa', async () => {
     execute: async () => 'concluído',
   });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(active, ['waiting']);
+  assert.deepEqual(active, ['pending']);
   paused = false;
   assert.equal((await run).results.get('a'), 'concluído');
 });

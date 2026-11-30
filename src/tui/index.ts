@@ -1,8 +1,14 @@
 import type { TuiPluginModule } from '@opencode-ai/plugin/tui';
 import { createElement, spread, type JSX } from '@opentui/solid';
 import { createSignal, onCleanup } from 'solid-js';
-import { setDispatch } from '../storage/control.js';
+import {
+  readSessionMode,
+  setDispatch,
+  setSessionMode,
+} from '../storage/control.js';
 import type { TaskState } from '../scheduler/index.js';
+import { decisionKey } from '../router/policy.js';
+import { labels } from './pt-BR.js';
 
 type Entry = Pick<
   TaskState,
@@ -26,17 +32,8 @@ type Entry = Pick<
     scope?: 'session' | 'message';
   };
 };
-const labels = {
-  waiting: 'Aguardando',
-  ready: 'Pronto',
-  running: 'Executando',
-  completed: 'Concluído',
-  failed: 'Falhou',
-  blocked: 'Bloqueado',
-  cancelled: 'Cancelado',
-  escalated: 'Escalonado',
-} as const;
 const colors = {
+  pending: 'textMuted',
   waiting: 'warning',
   ready: 'textMuted',
   running: 'info',
@@ -76,6 +73,7 @@ export default {
                       ? part.state.metadata.control
                       : undefined,
                   paused: part.state.metadata.paused === true,
+                  active: part.state.status === 'running',
                   tasks: part.state.metadata.tasks as Entry[],
                 },
               ]
@@ -84,15 +82,19 @@ export default {
         .reverse();
       return entries[history() % Math.max(1, entries.length)];
     };
-    const cancel = async (scope: 'workflow' | 'task') => {
+    const currentSessionID = () => {
       const route = api.route.current;
-      if (
-        route.name !== 'session' ||
-        !route.params ||
-        typeof route.params.sessionID !== 'string'
-      )
-        return;
-      const root = route.params.sessionID;
+      return route.name === 'session' &&
+        typeof route.params?.sessionID === 'string'
+        ? route.params.sessionID
+        : undefined;
+    };
+    const alert = (title: string, message: string) => {
+      api.ui.dialog.replace(() => api.ui.DialogAlert({ title, message }));
+    };
+    const cancel = async (scope: 'workflow' | 'task') => {
+      const root = currentSessionID();
+      if (!root) return;
       const current = workflow(root);
       const selected = current?.tasks[node() % current.tasks.length];
       const sessionID =
@@ -100,7 +102,7 @@ export default {
           ? selected?.state === 'running'
             ? selected.sessionID
             : undefined
-          : current?.tasks.some((entry) => entry.state === 'running')
+          : current?.active
             ? root
             : undefined;
       if (!sessionID) return;
@@ -115,14 +117,9 @@ export default {
       }
     };
     const dispatch = async (mode: 'running' | 'paused') => {
-      const route = api.route.current;
-      if (
-        route.name !== 'session' ||
-        typeof route.params?.sessionID !== 'string'
-      )
-        return;
-      const current = workflow(route.params.sessionID);
-      if (!current?.control) return;
+      const root = currentSessionID();
+      const current = root && workflow(root);
+      if (!current || !current.active || !current.control) return;
       try {
         await setDispatch(current.control, mode);
         api.ui.toast({
@@ -139,130 +136,288 @@ export default {
         });
       }
     };
-    api.slots.register({
-      slots: {
-        sidebar_content(_ctx, props) {
-          const [now, tick] = createSignal(Date.now());
-          const timer = setInterval(() => tick(Date.now()), 1000);
-          onCleanup(() => clearInterval(timer));
-          const messages = () => api.state.session.messages(props.session_id);
-          const lines = () => {
-            const theme = api.theme.current;
-            if (!visible()) return [];
-            const current = workflow(props.session_id);
-            const assistant = [...messages()]
-              .reverse()
-              .find(
-                (message) =>
-                  message.role === 'assistant' &&
-                  message.agent === 'Orchestrator',
-              );
-            if (!current && !assistant) return [];
-            const text = (content: string, fg = theme.text) =>
-              render('text', { fg, children: content });
-            const rows = [text('Orchestrator', theme.accent)];
-            if (assistant?.role === 'assistant') {
-              const variant =
-                'variant' in assistant && typeof assistant.variant === 'string'
-                  ? ` · ${assistant.variant}`
-                  : '';
-              rows.push(
-                text(
-                  `${assistant.providerID}/${assistant.modelID}${variant}`,
-                  theme.textMuted,
-                ),
-              );
-            }
-            if (!current) return rows;
-            if (current.paused) rows.push(text('Fila pausada', theme.warning));
-            const tasks = current.tasks;
-            const index = node() % Math.max(1, tasks.length);
+    const recover = async () => {
+      const root = currentSessionID();
+      if (!root || api.state.session.status(root)?.type === 'busy') return;
+      const current = workflow(root);
+      if (
+        !current ||
+        current.active ||
+        current.tasks.every((task) => task.state === 'completed')
+      )
+        return;
+      try {
+        await api.client.session.promptAsync(
+          {
+            sessionID: root,
+            agent: 'Orchestrator',
+            parts: [
+              { type: 'text', text: `/orchestrator-recover ${current.id}` },
+            ],
+          },
+          { throwOnError: true },
+        );
+        older(0);
+      } catch {
+        api.ui.toast({
+          message: 'Falha ao solicitar recuperação',
+          variant: 'error',
+        });
+      }
+    };
+    const configure = async (mode: 'auto' | 'manual') => {
+      const root = currentSessionID();
+      if (!root) return;
+      try {
+        await setSessionMode(root, mode);
+        api.ui.toast({
+          message: `Modo ${mode} selecionado para a próxima mensagem`,
+          variant: 'info',
+        });
+      } catch {
+        api.ui.toast({
+          message: 'Falha ao salvar modo da sessão',
+          variant: 'error',
+        });
+      }
+    };
+    const settings = async () => {
+      const root = currentSessionID();
+      const mode = root
+        ? await readSessionMode(root).catch(() => undefined)
+        : undefined;
+      alert(
+        'Configuração do Orchestrator',
+        `Modo da sessão: ${mode ?? 'configuração do projeto/usuário'}
+Edite as opções do plugin em opencode.json ou opencode.jsonc.
+Auto e Manual estão disponíveis para a sessão atual.`,
+      );
+    };
+    const panel = (root: string, ignoreVisibility = false) => {
+      const [now, tick] = createSignal(Date.now());
+      const timer = setInterval(() => tick(Date.now()), 1000);
+      onCleanup(() => clearInterval(timer));
+      const messages = () => api.state.session.messages(root);
+      const lines = () => {
+        const theme = api.theme.current;
+        if (!ignoreVisibility && !visible()) return [];
+        const current = workflow(root);
+        const assistant = [...messages()]
+          .reverse()
+          .find(
+            (message) =>
+              message.role === 'assistant' && message.agent === 'Orchestrator',
+          );
+        if (!current && !assistant) return [];
+        const text = (content: string, fg = theme.text) =>
+          render('text', { fg, children: content });
+        const rows = [text('Orchestrator', theme.accent)];
+        if (assistant?.role === 'assistant') {
+          const variant =
+            'variant' in assistant && typeof assistant.variant === 'string'
+              ? ` · ${assistant.variant}`
+              : '';
+          rows.push(
+            text(
+              `${assistant.providerID}/${assistant.modelID}${variant}`,
+              theme.textMuted,
+            ),
+          );
+        }
+        if (assistant?.role === 'assistant') {
+          const decision = api.state
+            .part(assistant.parentID)
+            .flatMap((part) =>
+              part.type === 'text' && part.metadata?.[decisionKey]
+                ? [part.metadata[decisionKey]]
+                : [],
+            )[0];
+          if (
+            decision &&
+            typeof decision === 'object' &&
+            'mode' in decision &&
+            'specialty' in decision
+          ) {
             rows.push(
               text(
-                `${tasks.filter((entry) => entry.state === 'completed').length}/${tasks.length} concluídas · ${tasks.filter((entry) => entry.state === 'running').length} ativas`,
-              ),
-            );
-            for (const [position, entry] of tasks.entries()) {
-              rows.push(
-                text(
-                  `${position === index ? '▸' : '│'} ${entry.task.id} · ${labels[entry.state]}`,
-                  theme[colors[entry.state]],
-                ),
-              );
-              if (entry.task.dependencies.length)
-                rows.push(
-                  text(
-                    `  ↳ ${entry.task.dependencies.join(', ')}`,
-                    theme.textMuted,
-                  ),
-                );
-            }
-            const selected = tasks[index];
-            if (!details() || !selected) return rows;
-            rows.push(
-              text(`${selected.task.title} · ${selected.task.specialty}`),
-            );
-            const elapsed =
-              selected.start === undefined
-                ? ''
-                : ` · ${Math.max(0, Math.floor(((selected.end ?? now()) - selected.start) / 1000))} s`;
-            rows.push(
-              text(
-                `Tentativas ${selected.attempts}${elapsed}`,
+                `Rota ${String(decision.specialty)} · ${String(decision.mode)}`,
                 theme.textMuted,
               ),
             );
-            for (const [label, model] of [
-              ['Solicitado', selected.requested],
-              ['Observado', selected.observed],
-            ] as const) {
-              if (model)
-                rows.push(
-                  text(
-                    `${label} ${model.providerID}/${model.modelID}${model.variant ? ` · ${model.variant}` : ''}`,
-                  ),
-                );
-            }
-            const tokens = selected.observed?.tokens;
-            if (tokens)
-              rows.push(
-                text(
-                  `Tokens ${tokens.input} entrada · ${tokens.output} saída · cache ${tokens.cache.read}/${tokens.cache.write}`,
-                ),
-              );
-            if (selected.observed?.tools?.length) {
-              rows.push(
-                text(
-                  `Ferramentas ${selected.observed.tools.join(', ')}`,
-                  theme.textMuted,
-                ),
-              );
-            }
             if (
-              selected.observed?.cost !== undefined &&
-              selected.observed.cost > 0
+              'fallback' in decision &&
+              decision.fallback === true &&
+              'preferred' in decision &&
+              typeof decision.preferred === 'string'
             ) {
               rows.push(
-                text(
-                  `Custo informado pelo host US$ ${selected.observed.cost.toPrecision(3)}`,
-                  theme.textMuted,
-                ),
+                text(`Preferido ${decision.preferred}`, theme.textMuted),
               );
             }
-            if (selected.reason) rows.push(text(selected.reason, theme.accent));
-            if (selected.observed?.error)
-              rows.push(text(selected.observed.error, theme.error));
-            return rows;
-          };
-          return render('box', {
-            flexDirection: 'column',
-            get children() {
-              return lines();
-            },
-          });
+          }
+        }
+        if (!current) return rows;
+        rows.push(text(`Workflow ${current.id.slice(-12)}`, theme.textMuted));
+        if (current.paused) rows.push(text('Fila pausada', theme.warning));
+        const tasks = current.tasks;
+        const index = node() % Math.max(1, tasks.length);
+        rows.push(
+          text(
+            `${tasks.filter((entry) => entry.state === 'completed').length}/${tasks.length} concluídas · ${tasks.filter((entry) => entry.state === 'running').length} ativas`,
+          ),
+        );
+        for (const [position, entry] of tasks.entries()) {
+          rows.push(
+            text(
+              `${position === index ? '▸' : '│'} ${entry.task.id} · ${labels[entry.state]}`,
+              theme[colors[entry.state]],
+            ),
+          );
+          if (entry.task.dependencies.length)
+            rows.push(
+              text(
+                `  ↳ ${entry.task.dependencies.join(', ')}`,
+                theme.textMuted,
+              ),
+            );
+        }
+        const selected = tasks[index];
+        if (!details() || !selected) return rows;
+        rows.push(text(`${selected.task.title} · ${selected.task.specialty}`));
+        const elapsed =
+          selected.start === undefined
+            ? ''
+            : ` · ${Math.max(0, Math.floor(((selected.end ?? now()) - selected.start) / 1000))} s`;
+        rows.push(
+          text(`Tentativas ${selected.attempts}${elapsed}`, theme.textMuted),
+        );
+        for (const [label, model] of [
+          ['Solicitado', selected.requested],
+          ['Observado', selected.observed],
+        ] as const) {
+          if (model)
+            rows.push(
+              text(
+                `${label} ${model.providerID}/${model.modelID}${model.variant ? ` · ${model.variant}` : ''}`,
+              ),
+            );
+        }
+        const tokens = selected.observed?.tokens;
+        if (tokens)
+          rows.push(
+            text(
+              `Tokens ${tokens.input} entrada · ${tokens.output} saída · cache ${tokens.cache.read}/${tokens.cache.write}`,
+            ),
+          );
+        if (selected.observed?.tools?.length) {
+          rows.push(
+            text(
+              `Ferramentas ${selected.observed.tools.join(', ')}`,
+              theme.textMuted,
+            ),
+          );
+        }
+        if (
+          selected.observed?.cost !== undefined &&
+          selected.observed.cost > 0
+        ) {
+          rows.push(
+            text(
+              `Custo informado pelo host US$ ${selected.observed.cost.toPrecision(3)}`,
+              theme.textMuted,
+            ),
+          );
+        }
+        if (selected.reason) rows.push(text(selected.reason, theme.accent));
+        if (selected.observed?.error)
+          rows.push(text(selected.observed.error, theme.error));
+        return rows;
+      };
+      return render('box', {
+        flexDirection: 'column',
+        get children() {
+          return lines();
         },
-      },
+      });
+    };
+    api.slots.register({
+      slots: { sidebar_content: (_ctx, props) => panel(props.session_id) },
     });
+    const openDag = () => {
+      const root = currentSessionID();
+      if (!root || !workflow(root)) return;
+      api.ui.dialog.replace(() =>
+        api.ui.Dialog({
+          size: 'large',
+          onClose: () => api.ui.dialog.clear(),
+          children: render('scrollbox', {
+            height: Math.max(6, Math.min(api.renderer.height - 8, 28)),
+            children: panel(root, true),
+          }),
+        }),
+      );
+    };
+    const catalogue =
+      (title: string, load: () => Promise<string[]>) => async () => {
+        try {
+          const items = await load();
+          api.ui.dialog.replace(() =>
+            api.ui.Dialog({
+              size: 'large',
+              onClose: () => api.ui.dialog.clear(),
+              children: render('scrollbox', {
+                height: Math.max(6, Math.min(api.renderer.height - 8, 28)),
+                children: [title, ...items].map((item) =>
+                  render('text', {
+                    children: item,
+                    fg: api.theme.current.text,
+                  }),
+                ),
+              }),
+            }),
+          );
+        } catch {
+          alert(title, 'O OpenCode não respondeu à consulta.');
+        }
+      };
+    const models = catalogue('Modelos dos provedores conectados', async () => {
+      const { data } = await api.client.provider.list(
+        {},
+        { throwOnError: true },
+      );
+      return data.all
+        .filter((provider) => data.connected.includes(provider.id))
+        .flatMap((provider) =>
+          Object.values(provider.models).map((model) => {
+            const variants = Object.keys(model.variants ?? {});
+            return `${provider.id}/${model.id}${variants.length ? ` · ${variants.join(', ')}` : ''}`;
+          }),
+        );
+    });
+    const agents = catalogue('Agentes do Orchestrator', async () => {
+      const { data } = await api.client.app.agents({}, { throwOnError: true });
+      return data
+        .filter(
+          (agent) =>
+            agent.name === 'Orchestrator' ||
+            agent.name.startsWith('Orchestrator-'),
+        )
+        .map(
+          (agent) =>
+            agent.name + (agent.description ? ` · ${agent.description}` : ''),
+        );
+    });
+    const doctor = catalogue('Diagnóstico do Orchestrator', async () => {
+      const { data } = await api.client.global.health({ throwOnError: true });
+      const agents = await api.client.app.agents({}, { throwOnError: true });
+      return [
+        `OpenCode ${data.version}`,
+        agents.data.some((agent) => agent.name === 'Orchestrator')
+          ? 'Agente Orchestrator registrado'
+          : 'Agente Orchestrator indisponível',
+      ];
+    });
+
     const cleanup = api.command?.register(() => [
       {
         title: 'Orchestrator · Alternar painel',
@@ -271,6 +426,30 @@ export default {
         onSelect: () => {
           show(!visible());
         },
+      },
+      {
+        title: 'Orchestrator · Abrir DAG',
+        value: 'orchestrator.open',
+        slash: { name: 'orchestrator-dag' },
+        onSelect: openDag,
+      },
+      {
+        title: 'Orchestrator · Modelos',
+        value: 'orchestrator.models',
+        slash: { name: 'orchestrator-models' },
+        onSelect: models,
+      },
+      {
+        title: 'Orchestrator · Agentes',
+        value: 'orchestrator.agents',
+        slash: { name: 'orchestrator-agents' },
+        onSelect: agents,
+      },
+      {
+        title: 'Orchestrator · Diagnóstico',
+        value: 'orchestrator.doctor',
+        slash: { name: 'orchestrator-doctor' },
+        onSelect: doctor,
       },
       {
         title: 'Orchestrator · Próxima tarefa',
@@ -311,6 +490,57 @@ export default {
         value: 'orchestrator.resume',
         slash: { name: 'orchestrator-resume' },
         onSelect: () => dispatch('running'),
+      },
+      {
+        title: 'Orchestrator · Recuperar workflow anterior',
+        value: 'orchestrator.recover',
+        slash: { name: 'orchestrator-recover' },
+        onSelect: recover,
+      },
+      {
+        title: 'Orchestrator · Configuração',
+        value: 'orchestrator.settings',
+        slash: { name: 'orchestrator-settings' },
+        onSelect: settings,
+      },
+      {
+        title: 'Orchestrator · Auto',
+        value: 'orchestrator.auto',
+        slash: { name: 'orchestrator-auto' },
+        onSelect: () => configure('auto'),
+      },
+      {
+        title: 'Orchestrator · Manual',
+        value: 'orchestrator.manual',
+        slash: { name: 'orchestrator-manual' },
+        onSelect: () => configure('manual'),
+      },
+      {
+        title: 'Orchestrator · Status',
+        value: 'orchestrator.status',
+        slash: { name: 'orchestrator-status' },
+        onSelect: () => {
+          const root = currentSessionID();
+          const current = root && workflow(root);
+          alert(
+            'Status do Orchestrator',
+            current
+              ? `${current.tasks.length} tarefas · ${current.active ? 'Em andamento' : 'Histórico'}`
+              : 'Esta sessão ainda não apresenta um workflow.',
+          );
+        },
+      },
+      {
+        title: 'Orchestrator · Abrir sessão filha',
+        value: 'orchestrator.child',
+        slash: { name: 'orchestrator-open' },
+        onSelect: () => {
+          const root = currentSessionID();
+          const current = root && workflow(root);
+          const tasks = current ? current.tasks : [];
+          const child = tasks[node() % tasks.length]?.sessionID;
+          if (child) api.route.navigate('session', { sessionID: child });
+        },
       },
       {
         title: 'Orchestrator · Alternar workflow',

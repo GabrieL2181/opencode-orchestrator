@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestrator-smoke-'));
 const requests = [];
+let failGamma = true;
 const tasks = [
   {
     id: 'a',
@@ -42,6 +43,13 @@ const host = createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const input = JSON.parse(body);
   requests.push(input);
+  if (failGamma && user(input, 'worker-gamma')) {
+    response.writeHead(400, { 'Content-Type': 'application/json' });
+    response.end(
+      JSON.stringify({ error: { message: 'Fixture de falha do nó gamma' } }),
+    );
+    return;
+  }
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = {
     id: 'smoke',
@@ -49,9 +57,17 @@ const host = createServer(async (request, response) => {
     created: 1,
     model: input.model,
   };
+  const lastUser =
+    input.messages?.findLastIndex((message) => message.role === 'user') ?? -1;
+  const lastText = JSON.stringify(input.messages?.[lastUser]?.content ?? '');
+  const recoverFrom = lastText.match(
+    /\/orchestrator-recover ([a-zA-Z0-9_-]+)/,
+  )?.[1];
   const delegate =
-    user(input, 'execute-fixture-dag') &&
-    !input.messages.some((message) => message.role === 'tool') &&
+    (lastText.includes('execute-fixture-dag') || recoverFrom) &&
+    !input.messages
+      .slice(lastUser + 1)
+      .some((message) => message.role === 'tool') &&
     input.tools?.some((entry) => entry.function?.name === 'orchestrator_dag');
   const delta = delegate
     ? {
@@ -59,11 +75,13 @@ const host = createServer(async (request, response) => {
         tool_calls: [
           {
             index: 0,
-            id: 'call_workflow',
+            id: recoverFrom ? 'call_recovery' : 'call_workflow',
             type: 'function',
             function: {
               name: 'orchestrator_dag',
-              arguments: JSON.stringify({ tasks }),
+              arguments: JSON.stringify(
+                recoverFrom ? { recoverFrom } : { tasks },
+              ),
             },
           },
         ],
@@ -93,9 +111,14 @@ try {
           apiKey: 'fixture-local',
         },
         models: {
-          initial: { name: 'Inicial', limit: { context: 8192, output: 1024 } },
+          initial: {
+            name: 'Inicial',
+            tool_call: true,
+            limit: { context: 8192, output: 1024 },
+          },
           chosen: {
             name: 'Escolhido',
+            tool_call: true,
             limit: { context: 8192, output: 1024 },
             variants: { low: { reasoningEffort: 'low' } },
           },
@@ -115,7 +138,6 @@ try {
       ),
     },
   ];
-  await writeFile(join(root, 'opencode.json'), JSON.stringify(config));
   const executable = process.env.ORCHESTRATOR_OPENCODE ?? 'opencode';
   const env = {
     ...process.env,
@@ -128,8 +150,29 @@ try {
     OPENCODE_CONFIG: join(root, 'opencode.json'),
     OPENCODE_CONFIG_CONTENT: '',
     OPENCODE_DISABLE_MODELS_FETCH: '1',
+    ORCHESTRATOR_OPENCODE: executable,
   };
-  async function run(prompt) {
+  const cli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
+  await writeFile(join(root, 'opencode.json'), '{ "autoupdate": false }');
+  for (const args of [
+    ['install'],
+    ['uninstall'],
+    ['install', '--global'],
+    ['uninstall', '--global'],
+  ]) {
+    execFileSync(process.execPath, [cli, ...args], {
+      cwd: root,
+      env,
+      timeout: 75_000,
+    });
+  }
+  const preserved = JSON.parse(
+    await readFile(join(root, 'opencode.json'), 'utf8'),
+  );
+  assert.equal(preserved.autoupdate, false);
+  assert.deepEqual(preserved.plugin ?? [], []);
+  await writeFile(join(root, 'opencode.json'), JSON.stringify(config));
+  async function run(prompt, sessionID) {
     const child = spawn(
       executable,
       [
@@ -140,7 +183,8 @@ try {
         'json',
         '--model',
         'fixture/initial',
-        prompt,
+        ...(sessionID ? ['--session', sessionID] : []),
+        ...prompt.split(' '),
       ],
       {
         cwd: root,
@@ -172,28 +216,62 @@ try {
     JSON.stringify(requests.map((input) => input.model)),
   );
   assert.match(output, /fixture respondeu/);
-  const workflow = await run('execute-fixture-dag');
-  const events = workflow.split('\n').flatMap((line) => {
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
-  });
-  const result = events.find(
-    (event) =>
-      event.type === 'tool_use' && event.part?.tool === 'orchestrator_dag',
+  const workflowResult = (output) => {
+    const events = output.split('\n').flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+    const result = events.find(
+      (event) =>
+        event.type === 'tool_use' && event.part?.tool === 'orchestrator_dag',
+    );
+    assert.equal(result?.part.state.status, 'completed', output);
+    return result;
+  };
+  const partial = workflowResult(await run('execute-fixture-dag'));
+  assert.deepEqual(
+    partial.part.state.metadata.tasks.map((entry) => entry.state),
+    ['completed', 'completed', 'failed'],
   );
-  assert.equal(result?.part.state.status, 'completed', workflow);
+  failGamma = false;
+  const before = requests.length;
+  const result = workflowResult(
+    await run(
+      `/orchestrator-recover ${partial.part.callID}`,
+      partial.sessionID,
+    ),
+  );
   assert.deepEqual(
     result.part.state.metadata.tasks.map((entry) => entry.state),
     ['completed', 'completed', 'completed'],
   );
-  const gammaRequest = requests.find((input) => user(input, 'worker-gamma'));
+  assert.equal(
+    result.part.state.metadata.tasks[0].sessionID,
+    partial.part.state.metadata.tasks[0].sessionID,
+  );
+  assert.equal(
+    result.part.state.metadata.tasks[1].sessionID,
+    partial.part.state.metadata.tasks[1].sessionID,
+  );
+  assert.notEqual(
+    result.part.state.metadata.tasks[2].sessionID,
+    partial.part.state.metadata.tasks[2].sessionID,
+  );
+  const recovered = requests.slice(before);
+  assert.ok(
+    !recovered.some(
+      (input) => user(input, 'worker-alpha') || user(input, 'worker-beta'),
+    ),
+  );
+  const gammaRequest = recovered.find((input) => user(input, 'worker-gamma'));
   assert.ok(gammaRequest && user(gammaRequest, 'fixture respondeu'));
   assert.ok(
     result.part.state.metadata.tasks.every(
-      (entry) => entry.observed.tokens.output === 3,
+      (entry) =>
+        entry.observed.tokens.output === 3 && entry.observed.variant === 'low',
     ),
   );
   if (process.env.ORCHESTRATOR_SMOKE_TUI === '1') {
@@ -215,7 +293,7 @@ try {
     );
   }
   console.log(
-    'OpenCode real validou seleção por mensagem, DAG em sessões filhas e tokens observados com provedor local.',
+    'OpenCode real validou seleção por mensagem, DAG, retomada em sessões filhas, variante e tokens observados com provedor local.',
   );
 } finally {
   host.close();

@@ -79,3 +79,32 @@ export async function setDispatch(id: string, mode: Mode) {
     await rm(temporary, { force: true });
   }
 }
+
+type SessionMode = 'auto' | 'manual';
+
+function preferenceFile(sessionID: string) {
+  if (!/^ses_[a-zA-Z0-9]{8,64}$/.test(sessionID))
+    throw new Error('Sessão inválida');
+  return join(root(), `mode-${sessionID}`);
+}
+
+export async function readSessionMode(
+  sessionID: string,
+): Promise<SessionMode | undefined> {
+  await checkDirectory();
+  const mode = await readFile(preferenceFile(sessionID), 'utf8');
+  return mode === 'auto' || mode === 'manual' ? mode : undefined;
+}
+
+export async function setSessionMode(sessionID: string, mode: SessionMode) {
+  await mkdir(root(), { recursive: true, mode: 0o700 });
+  await checkDirectory();
+  const target = preferenceFile(sessionID);
+  const temporary = join(root(), randomUUID());
+  await writeFile(temporary, mode, { flag: 'wx', mode: 0o600 });
+  try {
+    await rename(temporary, target);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
